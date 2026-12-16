@@ -277,6 +277,21 @@ is_telco_gm_mode() {
   esac
 }
 
+is_tbc_mode() {
+  case "${1,,}" in
+    tbc) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+modes_include_tbc() {
+  local mode
+  for mode in "${TEST_MODES[@]}"; do
+    is_tbc_mode "${mode}" && return 0
+  done
+  return 1
+}
+
 modes_include_telco_gm() {
   local mode
   for mode in "${TEST_MODES[@]}"; do
@@ -310,6 +325,15 @@ deploy_gnss_sim() {
 is_kind_netdevsim_cluster() {
   kubectl get nodes -o name 2>/dev/null | grep -q 'node/kind-netdevsim'
 }
+
+# netdevsim exposes a single global DPLL/GNSS pair (one clock ID for every WPC
+# NIC), so the T-BC local grandmaster cannot be a second WPC/GNSS NIC. Use a
+# regular software ptp4l GM on the receiver LAN instead. Hardware labs leave
+# PTP_TBC_SOFT_GM unset and keep the WPC T-GM.
+if modes_include_tbc && [[ -z "${PTP_TBC_SOFT_GM:-}" ]] && is_kind_netdevsim_cluster; then
+  export PTP_TBC_SOFT_GM=true
+  echo "Kind/netdevsim detected: using software T-BC local grandmaster (PTP_TBC_SOFT_GM=true)"
+fi
 
 should_deploy_gnss_sim() {
   if ! modes_include_telco_gm; then
@@ -354,7 +378,21 @@ export_gnss_sim_env() {
 }
 
 clear_gnss_sim_env() {
-  unset GNSS_SIM_API_HOST GNSS_SIM_NMEA_DEVICE GNSS_SIM_IFACE1 GNSS_SIM_IFACE2
+  unset GNSS_SIM_API_HOST GNSS_SIM_NMEA_DEVICE GNSS_SIM_IFACE1 GNSS_SIM_IFACE2 GNSS_SIM_WPC_IFACES
+}
+
+# netdevsim T-BC: mark the CUT's 3-port WPC NIC for the solver. The emulated
+# GNSS device is only used to make StepIsWPCNic match; the T-BC config keeps
+# gnssInput false and the local GM is a software ptp4l GM.
+export_tbc_sim_env() {
+  export GNSS_SIM_NMEA_DEVICE="${GNSS_SIM_NMEA_DEVICE:-gnss0}"
+  export GNSS_SIM_IFACE1="${GNSS_SIM_IFACE1:-ens1f0}"
+  export GNSS_SIM_WPC_IFACES="${GNSS_SIM_WPC_IFACES:-ens1f0,ens1f1,ens1f2}"
+  # netdevsim PHCs use software timestamping: ptp4l typically converges to a
+  # few hundred ns, so the hardware 10 ns T-BC source-qualification threshold
+  # never qualifies and ts2phc is never started. Relax it for the simulator;
+  # hardware labs keep the 10 ns default.
+  export PTP_TBC_IN_SYNC_CONDITION_THRESHOLD_NS="${PTP_TBC_IN_SYNC_CONDITION_THRESHOLD_NS:-1000}"
 }
 
 GNSS_SIM_DEPLOYED=0
@@ -373,6 +411,9 @@ for mode in "${TEST_MODES[@]}"; do
   if is_telco_gm_mode "${mode}" && [[ "${GNSS_SIM_DEPLOYED}" -eq 1 ]]; then
     echo "Exporting GNSS_SIM_* env for T-GM mode ${mode}"
     export_gnss_sim_env
+  elif is_tbc_mode "${mode}" && is_kind_netdevsim_cluster; then
+    echo "Exporting GNSS_SIM_* WPC overlay env for netdevsim T-BC mode ${mode}"
+    export_tbc_sim_env
   else
     echo "Clearing GNSS_SIM_* env for mode ${mode} (T-GM only: tgm, tgmoc, tgmbc)"
     clear_gnss_sim_env

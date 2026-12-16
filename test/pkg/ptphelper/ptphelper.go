@@ -96,6 +96,20 @@ func GetProfileLogID(ptpConfigName string, profileName string, label *string, no
 		return "", fmt.Errorf("profile name is required")
 	}
 
+	// netdevsim T-BC (software GM) renders TBC profiles as ptp4l.N.config and
+	// does not emit "#profile: <name>" lines. The /var/run fallback is the
+	// authoritative config basename (the same value the log message_tag
+	// carries), so use it immediately instead of burning the retry budget.
+	if os.Getenv("PTP_TBC_SOFT_GM") == "true" {
+		if pod, err := findMatchingPod(label, nodeName); err == nil {
+			configPath, err := GetConfigForProfileFromVarRun(
+				ProfileNameMatchPattern(ptpConfigName, profileName), pod, pkg.PtpContainerName)
+			if err == nil {
+				return filepath.Base(configPath), nil
+			}
+		}
+	}
+
 	renderedRegex := fmt.Sprintf(logIDRegex, ProfileNameMatchPattern(ptpConfigName, profileName))
 	var lastErr error
 	deadline := time.Now().Add(pkg.TimeoutIn3Minutes)

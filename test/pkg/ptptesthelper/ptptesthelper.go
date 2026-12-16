@@ -63,7 +63,12 @@ func BasicClockSyncCheck(fullConfig testconfig.TestConfig, ptpConfig *ptpv1.PtpC
 	// (5s by default). Looking up the foreign master from the pod logs takes
 	// longer than that window, so skip it for holdover checks and poll the
 	// metrics quickly below.
-	if expectedClockState != metrics.MetricClockStateHoldOver && errProfile == nil {
+	// netdevsim T-BC pairs the CUT with a software GM; the TBC receiver's
+	// rendered ptp4l config does not emit a "#profile: tbc-tr" log line, so the
+	// foreign-master log lookup would block for its full retry budget. The
+	// role/offset check below is the meaningful assertion for this topology.
+	if expectedClockState != metrics.MetricClockStateHoldOver && errProfile == nil &&
+		!testconfig.SoftTBCGrandMaster() {
 		if fullConfig.PtpModeDesired == testconfig.Discovery {
 			slaveMaster, err = ptphelper.GetClockIDForeign(ptpConfig.Name, profileName, label, nodeName)
 		} else {

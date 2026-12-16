@@ -9,9 +9,9 @@ set -euo pipefail
 # BC master port to downstream slave, ...) must share a link.
 #
 # Topology (see test/README.md):
-#   server 1 (kind-netdevsim-worker):   nic1 = ens1f0, ens1f1  nic2 = ens2f0, ens2f1
+#   server 1 (kind-netdevsim-worker):   nic1 = ens1f0, ens1f1, ens1f2  nic2 = ens2f0, ens2f1
 #   server 2 (kind-netdevsim-worker2):  nic1 = ens3f0, ens3f1  nic2 = ens4f0, ens4f1
-#   server 3 (kind-netdevsim-worker3):  nic1 = ens5f0  nic2 = ens6f0  nic3 = ens7f0, ens7f1
+#   server 3 (kind-netdevsim-worker3):  nic1 = ens5f0  nic2 = ens6f0  nic3 = ens7f0, ens7f1, ens7f2
 #
 # Links:
 #   server1.ens1f0 <--> server2.ens3f0  (GM <-> BC1 slave / OC slave)
@@ -20,6 +20,7 @@ set -euo pipefail
 #   server1.ens2f1 <--> server3.ens6f0  (BC2 master <-> downstream slave 2)
 #   server2.ens4f0 <--> server3.ens7f0  (GM <-> dual follower port 0)
 #   server2.ens4f1 <--> server3.ens7f1  (GM <-> dual follower port 1)
+#   server1.ens1f2 <--> server3.ens7f2  (T-BC third WPC port; receiver + 2 transmitters)
 
 # Detect platform architecture and set PCI address prefix
 ARCH=$(uname -m)
@@ -54,3 +55,7 @@ echo "Detected architecture: $ARCH, using PCI prefix: $PCI_PREFIX"
 # Server 2 nic 2 (both ports share clock 4) to Server 3 nic 3 (both ports share clock 7)
 ./configpair.sh 9 10 ens4f0 ens7f0 4 7 kind-netdevsim-worker2 kind-netdevsim-worker3 ${PCI_PREFIX}:04.0 ${PCI_PREFIX}:07.0
 ./configpair.sh 11 12 ens4f1 ens7f1 4 7 kind-netdevsim-worker2 kind-netdevsim-worker3 ${PCI_PREFIX}:04.1 ${PCI_PREFIX}:07.1
+
+# Server 1 nic 1 third port (WPC, same PHC as ens1f0/ens1f1) to Server 3 nic 3
+# third port. T-BC needs a 3-port WPC NIC: one receiver + two transmitters.
+./configpair.sh 13 14 ens1f2 ens7f2 1 7 kind-netdevsim-worker kind-netdevsim-worker3 ${PCI_PREFIX}:01.2 ${PCI_PREFIX}:07.2 1

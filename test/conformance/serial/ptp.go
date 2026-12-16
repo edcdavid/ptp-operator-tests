@@ -629,7 +629,8 @@ var _ = Describe("["+strings.ToLower(DesiredMode.String())+"-serial]", Serial, f
 				}
 				isExternalMaster := ptphelper.IsExternalGM()
 				var grandmasterID *string
-				if fullConfig.L2Config != nil && !isExternalMaster {
+				if fullConfig.L2Config != nil && !isExternalMaster &&
+					!testconfig.SoftTBCGrandMaster() {
 					aLabel := pkg.PtpGrandmasterNodeLabel
 					Expect(fullConfig.DiscoveredGrandMasterPtpConfig).NotTo(BeNil(), "expected discovered grandmaster config")
 					gmConfig := (*ptpv1.PtpConfig)(fullConfig.DiscoveredGrandMasterPtpConfig)
@@ -4399,6 +4400,9 @@ var _ = Describe("["+strings.ToLower(DesiredMode.String())+"-serial]", Serial, f
 			if ptphelper.IsExternalGM() {
 				Skip("sender-pause holdover test requires a local grandmaster PtpConfig")
 			}
+			if testconfig.SoftTBCGrandMaster() {
+				Skip("software T-BC grandmaster has no GNSS/DPLL holdover class transition")
+			}
 			Expect(fullConfig.DiscoveredGrandMasterPtpConfig).NotTo(BeNil(),
 				"sender-pause holdover test requires a local grandmaster PtpConfig")
 
@@ -5928,6 +5932,12 @@ func refreshDaemonPod(pod *v1core.Pod) *v1core.Pod {
 // observe CC7.)
 // The function is a no-op when there is no WPC GM in the topology.
 func waitForWPCGMReady(fullConfig testconfig.TestConfig) {
+	// netdevsim T-BC uses a software ptp4l GM (PTP_TBC_SOFT_GM): it advertises
+	// clock class 6 from its config but has no GNSS/DPLL pipeline and does not
+	// discipline CLOCK_REALTIME, so the WPC T-GM readiness checks do not apply.
+	if testconfig.SoftTBCGrandMaster() {
+		return
+	}
 	if fullConfig.PtpModeDiscovered != testconfig.TelcoGMOC &&
 		fullConfig.PtpModeDiscovered != testconfig.TelcoGMBC &&
 		fullConfig.PtpModeDiscovered != testconfig.TelcoGrandMasterClock &&

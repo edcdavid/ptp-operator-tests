@@ -417,7 +417,7 @@ External GM constraints (algo `TBCExtGM`, `EXTERNAL_GM=true`):
 
 ![multi_tbc_extgm](doc/multi_tbc_extgm.svg)
 
-**Not supported in the netdevsim / Kind simulator.** WPC (and GNSS for local GM) requirements are not met in CI. Illustrative role placement:
+**Supported in the netdevsim / Kind simulator** with a software local GM: the CUT is a 3-port WPC NIC (`ens1f0`/`ens1f1`/`ens1f2`, one receiver plus two transmitters) and `test-grandmaster` runs on a plain NIC on another worker that shares the receiver LAN. netdevsim emulates a single global DPLL/GNSS pair, so `run-tests.sh` sets `PTP_TBC_SOFT_GM=true` on a Kind/netdevsim cluster and the local GM is a regular `ptp4l` grandmaster instead of a WPC T-GM. Hardware labs keep the WPC/GNSS local GM. See [T-BC in the netdevsim simulator](../docs/tbc-netdevsim.md) for what is emulated (control plane, DPLL pins, PTP transport) and what is not (precise T-GM→DPLL phase recovery, holdover class transitions, SyncE, real GNSS). Illustrative role placement:
 
 ![scenario-tbc](doc/scenario-tbc.svg)
 
@@ -641,7 +641,7 @@ The CI topology created by `configServers.sh` is shown below (nodes, NICs with t
 ![ptp-ci-direct](doc/ptp-ci-direct.svg)
 
 ## Using a Kind cluster and netdevsim to created ptp-operator configurations
-The overall configuration for of the ptp CI test cluster is described above: a kind cluster with 3 workers ("servers") whose netdevsim ports are directly connected. The L2 discovery and graph solver resolve the OC, BC, DualNICBC, DualNICBCHA, DualFollower, TGM, TGMOC, and TGMBC scenarios from this cabling — the scenario sections above show, for each mode, where the clocks and clock ports land (scenario-*.svg). TGM/TGMOC/TGMBC use netdevsim `wpc=1` plus `gnss-sim` for GNSS/DPLL (see [netdevsim PTP simulation](../docs/netdevsim-ptp-simulation.md)). TBC still requires Westport Channel hardware (and GNSS for the local-GM path) and is not deployed in the netdevsim simulator; see the TBC section and the lab pages in `ptpcimno-topology-direct.drawio`. The multi-page draw.io source for the README diagrams is [doc/ptp-test-diagrams.drawio](doc/ptp-test-diagrams.drawio) (one page per SVG; export a page to SVG with the same name under `doc/`).
+The overall configuration for of the ptp CI test cluster is described above: a kind cluster with 3 workers ("servers") whose netdevsim ports are directly connected. The L2 discovery and graph solver resolve the OC, BC, DualNICBC, DualNICBCHA, DualFollower, TGM, TGMOC, TGMBC and TBC scenarios from this cabling — the scenario sections above show, for each mode, where the clocks and clock ports land (scenario-*.svg). TGM/TGMOC/TGMBC use netdevsim `wpc=1` plus `gnss-sim` for GNSS/DPLL (see [netdevsim PTP simulation](../docs/netdevsim-ptp-simulation.md)). TBC uses a 3-port WPC CUT (`ens1f0`/`ens1f1`/`ens1f2`) with a software local GM (`PTP_TBC_SOFT_GM=true`); see the TBC section and the lab pages in `ptpcimno-topology-direct.drawio` for the hardware/WPC-GM layout. The multi-page draw.io source for the README diagrams is [doc/ptp-test-diagrams.drawio](doc/ptp-test-diagrams.drawio) (one page per SVG; export a page to SVG with the same name under `doc/`).
 
 ## Scripts documentation
 - `configpair.sh`: creates a 2 netdevsim interfaces and connected via a virtual link

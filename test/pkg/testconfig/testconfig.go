@@ -640,6 +640,17 @@ func isTelcoGMMode(mode PTPMode) bool {
 	}
 }
 
+// SoftTBCGrandMaster reports whether the T-BC scenario should pair the clock
+// under test with a regular software ptp4l grandmaster instead of a WPC T-GM.
+// Hardware labs use the WPC/GNSS T-GM so the T-BC receives a GNSS-disciplined
+// phase. netdevsim emulates a single global DPLL/GNSS pair (one clock ID for
+// every WPC NIC), so a second WPC NIC for the GM cannot be modelled; its CI
+// sets PTP_TBC_SOFT_GM=true and uses a software GM on the receiver LAN.
+func SoftTBCGrandMaster() bool {
+	value, err := strconv.ParseBool(os.Getenv("PTP_TBC_SOFT_GM"))
+	return err == nil && value
+}
+
 func StringToMode(aString string) PTPMode {
 	switch strings.ToLower(aString) {
 	case strings.ToLower(OrdinaryClockString):
@@ -816,12 +827,14 @@ func createPtpConfigurations(ctx context.Context) error {
 	GlobalConfig.L2Config = config
 	// WPC overlay is T-GM-only so DualNICBC still solves on worker2 ens3f*
 	// instead of worker1 GNSS NICs (ens1f*) whenever gnss-sim env is set.
+	// T-BC in netdevsim also needs the overlay: its CUT is a 3-port WPC NIC
+	// but the emulated GNSS is not reported by L2 discovery.
 	// Hardware-only: normalize integrated-GNSS (GNRD) PCI identity for StepIsWPCNic.
 	// Simulation: skip that rewrite; the sim overlay supplies virtual topology + GnssDevice.
-	if isTelcoGMMode(GlobalConfig.PtpModeDesired) {
+	if isTelcoGMMode(GlobalConfig.PtpModeDesired) || GlobalConfig.PtpModeDesired == TelcoBoundaryClock {
 		if ptphelper.IsGnssSimConfigured() {
 			ptphelper.ApplyIntegratedGnssSimWPCPCIOverlay()
-		} else {
+		} else if isTelcoGMMode(GlobalConfig.PtpModeDesired) {
 			ptphelper.NormalizeL2IntegratedGnssNICsForTelcoGM()
 		}
 	}
@@ -978,19 +991,33 @@ func initAndSolveProblems() {
 			{int(solver.StepSameNic), 2, 0, 1}}, //        and on the same NIC
 	}
 
-	// T-BC with local T-GM: the T-BC (receiver + two transmitters) needs a WPC NIC.
-	// The local GM is a WPC T-GM, like the TGMBC profile: it needs a GNSS device to
-	// discipline its PHC and a second port on the same WPC NIC for ts2phc. It must
-	// share a LAN with the T-BC receiver and sit on a different node from the CUT.
-	data.problems[AlgoTelcoBCString] = &[][][]int{
-		{{int(solver.StepIsWPCNic), 1, 0}},   // step1: T-BC receiver must be on WPC NIC
-		{{int(solver.StepSameNic), 2, 0, 1}}, // step2: transmitter 1 on same NIC as receiver
-		{{int(solver.StepSameNic), 2, 0, 2}}, // step3: transmitter 2 on same NIC as receiver
-		{{int(solver.StepIsWPCNic), 1, 3}, // step4: local T-GM anchor is WPC
-			{int(solver.StepHasGNSSDevice), 1, 3}}, //        with a GNSS device
-		{{int(solver.StepSameNic), 2, 3, 4}}, // step5: T-GM sibling port on the same NIC
-		{{int(solver.StepSameLan2), 2, 0, 3}, // step6: T-GM on the receiver's LAN
-			{int(solver.StepSameNode), 2, 0, 3, solver.Negative}}, // but not on the T-BC node (CUT)
+	// T-BC with local GM: the T-BC (receiver + two transmitters) needs a WPC NIC.
+	// The local GM must share a LAN with the T-BC receiver and sit on a different
+	// node from the CUT.
+	// On hardware the GM is a WPC T-GM (like the TGMBC profile): it needs a GNSS
+	// device to discipline its PHC and a second port on the same WPC NIC for
+	// ts2phc. netdevsim has a single global DPLL/GNSS emulation and no spare WPC
+	// NIC for the GM, so it uses a regular software ptp4l GM instead
+	// (PTP_TBC_SOFT_GM=true).
+	if SoftTBCGrandMaster() {
+		data.problems[AlgoTelcoBCString] = &[][][]int{
+			{{int(solver.StepIsWPCNic), 1, 0}},   // step1: T-BC receiver must be on WPC NIC
+			{{int(solver.StepSameNic), 2, 0, 1}}, // step2: transmitter 1 on same NIC as receiver
+			{{int(solver.StepSameNic), 2, 0, 2}}, // step3: transmitter 2 on same NIC as receiver
+			{{int(solver.StepSameLan2), 2, 0, 3}, // step4: local GM on the receiver's LAN
+				{int(solver.StepSameNode), 2, 0, 3, solver.Negative}}, // but not on the T-BC node (CUT)
+		}
+	} else {
+		data.problems[AlgoTelcoBCString] = &[][][]int{
+			{{int(solver.StepIsWPCNic), 1, 0}},   // step1: T-BC receiver must be on WPC NIC
+			{{int(solver.StepSameNic), 2, 0, 1}}, // step2: transmitter 1 on same NIC as receiver
+			{{int(solver.StepSameNic), 2, 0, 2}}, // step3: transmitter 2 on same NIC as receiver
+			{{int(solver.StepIsWPCNic), 1, 3}, // step4: local T-GM anchor is WPC
+				{int(solver.StepHasGNSSDevice), 1, 3}}, //        with a GNSS device
+			{{int(solver.StepSameNic), 2, 3, 4}}, // step5: T-GM sibling port on the same NIC
+			{{int(solver.StepSameLan2), 2, 0, 3}, // step6: T-GM on the receiver's LAN
+				{int(solver.StepSameNode), 2, 0, 3, solver.Negative}}, // but not on the T-BC node (CUT)
+		}
 	}
 
 	// T-BC with external GM: WPC NIC required, PTP receiver, two transmitters on same NIC
@@ -2421,31 +2448,42 @@ func PtpConfigTelcoBC(isExtGM bool) error {
 		return err
 	}
 
-	// Create a local WPC T-GM if not using an external GM. A software ptp4l GM
-	// cannot feed the T-BC a phase of sufficient quality: the WPC NIC needs a
-	// GNSS-disciplined PHC, same as the TGMBC profile.
+	// Create a local GM if not using an external GM. On hardware this is a WPC
+	// T-GM: a software ptp4l GM cannot feed the T-BC a phase of sufficient
+	// quality, and the WPC NIC needs a GNSS-disciplined PHC, same as the TGMBC
+	// profile. netdevsim has no independent DPLL/GNSS pair for the GM, so it
+	// uses a regular software ptp4l GM (PTP_TBC_SOFT_GM=true).
 	if !isExtGM {
 		grandmaster := (*data.testClockRolesAlgoMapping[BestSolution])[Grandmaster]
-		grandmasterSibling := (*data.testClockRolesAlgoMapping[BestSolution])[GrandmasterSibling]
 		gmIf0 := GlobalConfig.L2Config.GetPtpIfList()[(*data.solutions[BestSolution])[solutionIdx][grandmaster]]
-		gmIf1 := GlobalConfig.L2Config.GetPtpIfList()[(*data.solutions[BestSolution])[solutionIdx][grandmasterSibling]]
 
-		gmIfList := []string{gmIf0.IfName, gmIf1.IfName}
-		_, _, gmDeviceID, gmDeviceErr := ptphelper.InterfacesByPHCAndPins(GlobalConfig.L2Config, gmIf0.NodeName, gmIf0.IfName)
-		if gmDeviceErr != nil {
-			return fmt.Errorf("TBC WPC T-GM anchor %s on %s: %w", gmIf0.IfName, gmIf0.NodeName, gmDeviceErr)
-		}
-		if gmDeviceID == "" {
-			return fmt.Errorf("TBC WPC T-GM anchor %s on %s has no GNSS device", gmIf0.IfName, gmIf0.NodeName)
-		}
-		if ptphelper.IsGnssSimConfigured() {
-			ptphelper.MarkGnssSimNmeaActive()
-		}
+		if SoftTBCGrandMaster() {
+			err = CreatePtpConfigGrandMaster(gmIf0.NodeName, gmIf0.IfName)
+			if err != nil {
+				logrus.Errorf("Error creating software grandmaster ptpconfig: %s", err)
+				return err
+			}
+		} else {
+			grandmasterSibling := (*data.testClockRolesAlgoMapping[BestSolution])[GrandmasterSibling]
+			gmIf1 := GlobalConfig.L2Config.GetPtpIfList()[(*data.solutions[BestSolution])[solutionIdx][grandmasterSibling]]
 
-		err = CreatePtpConfigWPCGrandMaster(pkg.PtpWPCGrandMasterPolicyName, gmIf0.NodeName, gmIfList, gmDeviceID, pkg.PtpGrandmasterNodeLabel)
-		if err != nil {
-			logrus.Errorf("Error creating WPC T-GM ptpconfig: %s", err)
-			return err
+			gmIfList := []string{gmIf0.IfName, gmIf1.IfName}
+			_, _, gmDeviceID, gmDeviceErr := ptphelper.InterfacesByPHCAndPins(GlobalConfig.L2Config, gmIf0.NodeName, gmIf0.IfName)
+			if gmDeviceErr != nil {
+				return fmt.Errorf("TBC WPC T-GM anchor %s on %s: %w", gmIf0.IfName, gmIf0.NodeName, gmDeviceErr)
+			}
+			if gmDeviceID == "" {
+				return fmt.Errorf("TBC WPC T-GM anchor %s on %s has no GNSS device", gmIf0.IfName, gmIf0.NodeName)
+			}
+			if ptphelper.IsGnssSimConfigured() {
+				ptphelper.MarkGnssSimNmeaActive()
+			}
+
+			err = CreatePtpConfigWPCGrandMaster(pkg.PtpWPCGrandMasterPolicyName, gmIf0.NodeName, gmIfList, gmDeviceID, pkg.PtpGrandmasterNodeLabel)
+			if err != nil {
+				logrus.Errorf("Error creating WPC T-GM ptpconfig: %s", err)
+				return err
+			}
 		}
 	}
 

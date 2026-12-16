@@ -33,11 +33,12 @@ func (m *directConnL2Info) GetL2DiscoveryConfig(_, _, _ bool, _ string) (l2lib.L
 //
 //	worker:   nic1 = ens1f0/ens1f1 (01), nic2 = ens2f0/ens2f1 (02)
 //	worker2:  nic1 = ens3f0/ens3f1 (03), nic2 = ens4f0/ens4f1 (04)
-//	worker3:  nic1 = ens5f0 (05), nic2 = ens6f0 (06), nic3 = ens7f0/ens7f1 (07)
+//	worker3:  nic1 = ens5f0 (05), nic2 = ens6f0 (06), nic3 = ens7f0/ens7f1/ens7f2 (07)
 //
 //	links: worker.ens1f0<->worker2.ens3f0, worker.ens2f0<->worker2.ens3f1,
 //	       worker.ens1f1<->worker3.ens5f0, worker.ens2f1<->worker3.ens6f0,
-//	       worker2.ens4f0<->worker3.ens7f0, worker2.ens4f1<->worker3.ens7f1
+//	       worker2.ens4f0<->worker3.ens7f0, worker2.ens4f1<->worker3.ens7f1,
+//	       worker.ens1f2<->worker3.ens7f2 (third WPC port for T-BC)
 func newDirectConnL2Info() *directConnL2Info {
 	ifdefs := []struct{ node, ifName, pciDevice string }{
 		{"worker", "ens1f0", "0000:1f:01"},  // 0
@@ -52,14 +53,17 @@ func newDirectConnL2Info() *directConnL2Info {
 		{"worker3", "ens6f0", "0000:1f:06"}, // 9
 		{"worker3", "ens7f0", "0000:1f:07"}, // 10
 		{"worker3", "ens7f1", "0000:1f:07"}, // 11
+		{"worker", "ens1f2", "0000:1f:01"},  // 12 (T-BC third WPC port)
+		{"worker3", "ens7f2", "0000:1f:07"}, // 13 (peer of ens1f2)
 	}
 	lans := [][]int{
-		{0, 4},  // worker.ens1f0  <-> worker2.ens3f0 (GM <-> BC1 slave / OC)
-		{2, 5},  // worker.ens2f0  <-> worker2.ens3f1 (GM <-> BC2 slave)
-		{1, 8},  // worker.ens1f1  <-> worker3.ens5f0 (BC1 master <-> slave 1)
-		{3, 9},  // worker.ens2f1  <-> worker3.ens6f0 (BC2 master <-> slave 2)
-		{6, 10}, // worker2.ens4f0 <-> worker3.ens7f0 (GM <-> follower port 0)
-		{7, 11}, // worker2.ens4f1 <-> worker3.ens7f1 (GM <-> follower port 1)
+		{0, 4},   // worker.ens1f0  <-> worker2.ens3f0 (GM <-> BC1 slave / OC)
+		{2, 5},   // worker.ens2f0  <-> worker2.ens3f1 (GM <-> BC2 slave)
+		{1, 8},   // worker.ens1f1  <-> worker3.ens5f0 (BC1 master <-> slave 1)
+		{3, 9},   // worker.ens2f1  <-> worker3.ens6f0 (BC2 master <-> slave 2)
+		{6, 10},  // worker2.ens4f0 <-> worker3.ens7f0 (GM <-> follower port 0)
+		{7, 11},  // worker2.ens4f1 <-> worker3.ens7f1 (GM <-> follower port 1)
+		{12, 13}, // worker.ens1f2 <-> worker3.ens7f2 (T-BC third port)
 	}
 
 	ifList := make([]*exports.PtpIf, 0, len(ifdefs))
@@ -166,4 +170,59 @@ func TestDirectConnectionTopologySolutions(t *testing.T) {
 
 func ifName(iface *exports.PtpIf) string {
 	return iface.NodeName + "." + iface.IfName
+}
+
+// TestDirectConnectionTopologyTBC verifies that T-BC resolves on the
+// netdevsim topology once worker NIC1 is a 3-port WPC clock (ens1f0, ens1f1,
+// ens1f2) and the CI uses a software local GM (PTP_TBC_SOFT_GM=true).
+func TestDirectConnectionTopologyTBC(t *testing.T) {
+	t.Setenv("PTP_TBC_SOFT_GM", "true")
+
+	mock := newDirectConnL2Info()
+	// Mark worker NIC1 as a WPC NIC: all three functions share PHC 0 and the
+	// NIC exposes PTP pins plus a GNSS device (netdevsim wpc=1 emulation).
+	for _, p := range mock.ifList {
+		if p.NodeName == "worker" && p.IfPci.Device == "0000:1f:01" {
+			p.IfPTPCaps.PhcIndex = 0
+			p.IfPTPCaps.HasPtpPins = true
+			p.IfPTPCaps.GnssDevice = "gnss0"
+		}
+	}
+	solver.GlobalConfig.SetL2Config(mock)
+	GlobalConfig.L2Config = mock
+
+	initAndSolveProblems()
+
+	sols := data.solutions[AlgoTelcoBCString]
+	if sols == nil || len(*sols) == 0 {
+		t.Fatalf("problem %s: expected a solution on the 3-port WPC topology, got none", AlgoTelcoBCString)
+	}
+	t.Logf("problem %s: %d solutions", AlgoTelcoBCString, len(*sols))
+
+	mapping := *data.testClockRolesAlgoMapping[AlgoTelcoBCString]
+	for _, sol := range *sols {
+		receiver := mock.ifList[sol[mapping[BC1Slave]]]
+		master1 := mock.ifList[sol[mapping[BC1Master]]]
+		master2 := mock.ifList[sol[mapping[BC2Master]]]
+		gm := mock.ifList[sol[mapping[Grandmaster]]]
+
+		if receiver.NodeName != "worker" || receiver.IfPci.Device != "0000:1f:01" {
+			continue
+		}
+		if master1.IfPci.Device != receiver.IfPci.Device || master1.NodeName != receiver.NodeName {
+			continue
+		}
+		if master2.IfPci.Device != receiver.IfPci.Device || master2.NodeName != receiver.NodeName {
+			continue
+		}
+		if gm.NodeName == receiver.NodeName {
+			continue
+		}
+		// The software GM must share a direct link (LAN) with the receiver.
+		if !solver.SameLan2Wrapper(mock, sol[mapping[BC1Slave]], sol[mapping[Grandmaster]]) {
+			continue
+		}
+		return
+	}
+	t.Fatalf("no T-BC solution places receiver + two transmitters on worker NIC1 with a software GM on the receiver LAN")
 }

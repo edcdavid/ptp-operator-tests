@@ -519,6 +519,13 @@ gpsd/ubxtool initialization succeeds without real hardware.
 | `tgm` | WPC T-GM only (signal loss/recovery, clock class transitions, cloud events) |
 | `tgmoc` | WPC T-GM + downstream OC (same LAN) |
 | `tgmbc` | WPC T-GM + BC slave + BC master + optional downstream OC (cascading holdover) |
+| `tbc` | Software-GM T-BC: 3-port WPC CUT (receiver + two transmitters) + software `ptp4l` GM on the receiver LAN |
+
+The `tbc` mode is a control-plane and relaxed data-plane scenario: netdevsim
+does not route the mock PHC 1PPS into the DPLL, so the precise T-GM→T-BC phase
+recovery and holdover class transitions are not emulated. See
+[T-BC in the netdevsim simulator](tbc-netdevsim.md) for the full emulation
+boundary.
 
 ```mermaid
 flowchart LR
